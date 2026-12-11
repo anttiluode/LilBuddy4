@@ -23,16 +23,19 @@ def request(url, data=None, timeout=12):
     return json.loads(body)
 
 
-def peer(question):
+def peer(question, report=lambda message: None):
     data = {"model": MODEL, "stream": False, "options": {"num_predict": 55, "num_ctx": 1024},
             "messages": [{"role": "system", "content": "Answer briefly in one or two sentences."},
                          {"role": "user", "content": clean(question)}]}
+    report(f"Contacting Ollama · {MODEL} (model load and reply may take a moment)")
     try:
         answer = request(LOCAL + "chat", data, 90)
     except HTTPError as exc:
         if exc.code != 404:
             raise
+        report(f"Downloading {MODEL} through Ollama")
         request(LOCAL + "pull", {"model": MODEL, "stream": False}, 300)
+        report(f"Download finished · loading {MODEL} and waiting for its reply")
         answer = request(LOCAL + "chat", data, 90)
     return clean(answer["message"]["content"])
 

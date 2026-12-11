@@ -143,6 +143,7 @@ button:hover { filter: brightness(1.05); }
     <div class="card">
       <h2>Private thoughts <button class="copy" data-copy="thoughts" title="Copy the thoughts shown (with imagined futures if shown)">copy</button></h2>
       <div id="stream"></div>
+      <h3>Notebook tool activity</h3><div id="toolEvents" role="log" style="white-space:pre-wrap;max-height:14rem;overflow:auto">No requests yet.</div>
       <div class="legend"><span class="sw"></span> shading = written under a push</div>
     </div>
   </section>
@@ -153,6 +154,7 @@ button:hover { filter: brightness(1.05); }
       <textarea id="input" placeholder="Ask it something, or tell it something to think about…"></textarea>
       <div class="row">
         <button class="primary" id="ask">Ask</button>
+        <button id="newsBtn" hidden>Read news</button><button id="clockBtn" hidden>Check time</button><button id="peerBtn" hidden>Ask Gemma</button>
         <button id="tell" title="Put this into its notebook without asking for a reply">Tell (no reply)</button>
       </div>
     </div>
@@ -173,15 +175,23 @@ function post(path, body) {
   return fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
 }
 const PH = $("input").placeholder;
-function say(mode) {
-  const t = $("input").value.trim(); if (!t) return;
+function say(mode, command) {
+  const draft = $("input").value;
+  const t = command || draft.trim(); if (!t) return;
   post("/say", {text: t, mode}).then(async r => {
-    if (r.ok) { $("input").value = ""; $("input").placeholder = PH; return; }
+    if (r.ok) { if ((!command || command.startsWith("/peer ")) && $("input").value === draft) $("input").value = ""; $("input").placeholder = PH; return; }
     let msg = "not sent"; try { msg = (await r.json()).error || msg; } catch (e) {}
     $("input").placeholder = msg; flashInput();
   });
 }
 function flashInput() { const el = $("input"); el.classList.add("refused"); setTimeout(() => el.classList.remove("refused"), 1500); }
+$("newsBtn").onclick = () => say("ask", "/news");
+$("clockBtn").onclick = () => say("ask", "/clock");
+$("peerBtn").onclick = () => {
+  const question = $("input").value.trim();
+  if (question) say("ask", "/peer " + question);
+  else { $("input").placeholder = "Type your question, then click Ask Gemma"; $("input").focus(); }
+};
 $("ask").onclick = () => say("ask");
 $("tell").onclick = () => say("tell");
 $("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); say("ask"); } });
@@ -221,7 +231,7 @@ const asText = {
       out.push(th.tokens.map(t => t[0]).join("").trim());
       if (showImag && th.imagined) out.push(`(imagined, discarded: ${th.imagined.trim()})`);
     }
-    return out.join("\n").trim();
+    return out.concat(st.tool_events || []).join("\n").trim();
   },
   chat(st) {
     return st.chat.map(c => `${c.role === "user" ? (c.tell ? `${st.user || "You"} (showed)` : (st.user || "You")) : (c.own === "ask" ? "LilBuddy (asked on its own)" : c.own ? "LilBuddy (on its own)" : "LilBuddy")} · ${c.t || ""}\n${c.text}`).join("\n\n");
@@ -280,6 +290,10 @@ function render(st) {
   $("fV").textContent = st.fatigue == null ? "–" : st.fatigue.toFixed(2); bar($("fBar"), st.fatigue || 0);
   $("bV").textContent = st.brake == null ? "–" : st.brake.toFixed(2); bar($("bBar"), st.brake == null ? 0 : st.brake / Math.max(st.brake_dose || 0.5, 0.01));
   $("concepts").innerHTML = (st.concepts || []).map(w => `<span class="chip">${esc(w)}</span>`).join("");
+  for (const [id, sense] of [["newsBtn","news"],["clockBtn","clock"],["peerBtn","ask_peer"]])
+    $(id).hidden = !(st.senses || []).includes(sense);
+  const events = (st.tool_events || []).slice().reverse().join("\n") || "No requests yet.";
+  if ($("toolEvents").textContent !== events) $("toolEvents").textContent = events;
   // thoughts
   const key = st.thoughts.length + "|" + (st.thoughts.length ? st.thoughts[st.thoughts.length - 1].id : "") + "|" +
     st.live.length + "|" + $("showImag").checked;

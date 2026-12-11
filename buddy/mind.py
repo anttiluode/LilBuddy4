@@ -191,6 +191,7 @@ class Mind:
         self.prev_G = None
         self.habit = None                  # running mean of its own thought gists (what it usually thinks)
         self.phi_at = time.time()
+        self.tool_events = []
         self.archive = []
         self.phi = None                    # the gist brake's fatigue vector (see Config.brake)
         self.gmean = None                  # slow running mean of its gists: the background the fatigue is above
@@ -236,6 +237,7 @@ class Mind:
             cur = next((t for t in self.threads if t["id"] == self.cur), None)
             last = self.thoughts[-1] if self.thoughts else {}
             return {
+                "tool_events": list(self.tool_events), "senses": list(self.cfg.senses),
                 "status": self.status, "thinking": self.thinking, "foresight": self.foresight,
                 "dose": self.cfg.dose, "pace": self.cfg.pace, "rho": self.cfg.rho, "user": self.cfg.user,
                 "speak": self.cfg.speak, "waiting": self.waiting_until > time.time(),
@@ -633,6 +635,39 @@ class Mind:
             tot += torch.softmax(torch.stack([lg[i] for i in self._act_ids.values()]), 0).cpu()
         return {k: round(float(p) / 2, 3) for k, p in zip(self._act_ids, tot)}
 
+    def _tool_event(self, message):
+        line = time.strftime("%H:%M:%S") + " · " + world.clean(message, 850)
+        with self.lock:
+            self.tool_events.append(line)
+            self.tool_events = self.tool_events[-80:]
+        self.say("[tools] " + line)
+
+    def _external(self, kind, question="", actor="LilBuddy"):
+        name = {"ask_peer": world.MODEL, "clock": "local clock", "news": "Hacker News"}[kind]
+        request = f"{actor} requested {name}" + (f" · {world.clean(question)}" if question else "")
+        def note(tag, message):
+            self._tool_event(message)
+            line = f"\n{REAL}{tag}⟧ {world.clean(message, 850)}\n"
+            with self.lock:
+                self.notebook += line
+            self._diary(line)
+        note(kind + " request", request)
+        try:
+            if kind == "ask_peer":
+                value = world.peer(question, self._tool_event)
+            elif kind == "news":
+                value = world.headline()
+            else:
+                value = world.clock()
+            value = world.clean(value)
+            if not value:
+                raise ValueError("empty response")
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            note(kind + " failed", f"{name} unavailable · {exc}")
+            raise
+        note(kind, f"{name} · {value}")
+        return value
+
     def _observe(self, kind, gist, ids):
         record = {"source": kind, "time": time.time()}
         try:
@@ -652,22 +687,23 @@ class Mind:
                     self.thoughts[-1]["observation"] = record
                     return
             elif kind == "clock":
-                value = world.clock()
+                value = self._external(kind)
             elif kind == "news":
-                value = world.headline()
+                value = self._external(kind)
             else:
                 cue = self.b.tok.encode("\nOne short question for another AI about this thought: ", add_special_tokens=False)
                 tokens = generate(self.b, list(ids) + cue, 36, temp=0.0, stop=self.b.stops)
                 record["question"] = world.clean(self.b.tok.decode(tokens))
-                value = world.peer(record["question"])
+                value = self._external(kind, record["question"])
             value = world.clean(value)
             if not value:
                 raise ValueError("empty response")
             record.update(status="ok", value=value)
-            note = f"\n⟦{kind}⟧ {value}\n"
-            with self.lock:
-                self.notebook += note
-            self._diary(note)
+            if kind == "recall":
+                note = f"\n⟦recall⟧ {value}\n"
+                with self.lock:
+                    self.notebook += note
+                self._diary(note)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             record.update(status="unavailable", error=world.clean(str(exc)))
         self.thoughts[-1]["observation"] = record
@@ -744,19 +780,19 @@ class Mind:
 
     def _direct_observation(self, msg):
         parts = msg.strip().split(maxsplit=1)
-        if not parts or parts[0].lower() not in ("/news", "/peer"):
+        if not parts or parts[0].lower() not in ("/news", "/peer", "/clock"):
             return None
-        kind = "news" if parts[0].lower() == "/news" else "ask_peer"
+        kind = {"/news": "news", "/peer": "ask_peer", "/clock": "clock"}[parts[0].lower()]
         if kind not in self.cfg.senses:
             return "This action is disabled in this mode.", ""
         if kind == "ask_peer" and len(parts) < 2:
             return "Use /peer followed by your question.", ""
         try:
-            value = world.clean(world.headline() if kind == "news" else world.peer(parts[1]))
+            value = self._external(kind, parts[1] if kind == "ask_peer" else "", actor="Visitor")
             if not value:
                 raise ValueError("empty response")
-            label = "Hacker News" if kind == "news" else "Gemma"
-            return f"{label}: {value}", f"\n{REAL}{kind}⟧ {value}"
+            label = {"news": "Hacker News", "clock": "Local clock", "ask_peer": "Gemma"}[kind]
+            return f"{label}: {value}", ""
         except (OSError, KeyError, ValueError, TypeError) as exc:
             return f"{kind} unavailable: {world.clean(exc)}", ""
 
@@ -839,7 +875,7 @@ class Mind:
 
     def save(self):
         with self.lock:
-            st = {"notebook": self.notebook[-200000:], "chat": self.chat[-500:], "threads": self.threads,
+            st = {"tool_events": list(self.tool_events), "notebook": self.notebook[-200000:], "chat": self.chat[-500:], "threads": self.threads,
                   "thoughts": self.thoughts[-300:], "cur": self.cur, "new_threads": self.new_threads}
             frames = {k: v for k, v in self.frames.items()}
             D = None if self.D is None else self.D.detach().cpu()
@@ -856,6 +892,7 @@ class Mind:
         if not os.path.exists(p):
             return
         st = json.load(open(p, encoding="utf-8"))
+        self.tool_events = st.get("tool_events", [])[-80:]
         self.notebook, self.chat, self.threads = st["notebook"], st["chat"], st["threads"]
         self.thoughts, self.cur, self.new_threads = st.get("thoughts", []), st["cur"], st.get("new_threads", 0)
         fp = os.path.join(self.dir, "frames.pt")
@@ -869,3 +906,4 @@ class Mind:
             self.gmean = None if f.get("gmean") is None else f["gmean"].to(self.b.dev)
         self.say(f"[mind] woke up with {len(self.threads)} threads, {len(self.thoughts)} recent thoughts, "
                  f"{len(self.chat)} chat lines")
+
