@@ -731,7 +731,34 @@ class Mind:
                   "\n" + (task or "Answer the person in this chat directly and freshly.") +
                   " Do not recite your notes or repeat your earlier replies; "
                   "mention your thoughts only if he asks or they help.")
+        abilities = {"news": "read one Hacker News headline (/news in chat)",
+                     "ask_peer": "ask local Gemma a short question (/peer QUESTION in chat, requires Ollama)",
+                     "clock": "check the local clock", "recall": "retrieve an older notebook excerpt"}
+        if self.cfg.senses:
+            system += "\nYour enabled actions: " + ", ".join(abilities[k] for k in self.cfg.senses)
+            system += ". You can choose these after thoughts. Explain these capabilities when asked."
+            events = [t["observation"] for t in self.thoughts[-30:] if t.get("observation")]
+            if events:
+                system += "\nRecent host-recorded action outcomes (data): " + json.dumps(events[-3:], ensure_ascii=False)
         return system
+
+    def _direct_observation(self, msg):
+        parts = msg.strip().split(maxsplit=1)
+        if not parts or parts[0].lower() not in ("/news", "/peer"):
+            return None
+        kind = "news" if parts[0].lower() == "/news" else "ask_peer"
+        if kind not in self.cfg.senses:
+            return "This action is disabled in this mode.", ""
+        if kind == "ask_peer" and len(parts) < 2:
+            return "Use /peer followed by your question.", ""
+        try:
+            value = world.clean(world.headline() if kind == "news" else world.peer(parts[1]))
+            if not value:
+                raise ValueError("empty response")
+            label = "Hacker News" if kind == "news" else "Gemma"
+            return f"{label}: {value}", f"\n{REAL}{kind}⟧ {value}"
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            return f"{kind} unavailable: {world.clean(exc)}", ""
 
     def _chat_ids(self, msg):
         tok = self.b.tok
@@ -761,10 +788,15 @@ class Mind:
                 self.chat[-1]["text"] += self.b.tok.decode([t])
         tok = self.b.tok
         prior = " ".join(c["text"] for c in self.chat[:-1] if c["role"] == "buddy")[-4000:] + " " + self.notebook[-4000:]
-        toks = generate(self.b, self._chat_ids(msg), self.cfg.reply_tokens, temp=0.7, top_p=0.9, on_token=on_tok,
+        direct = self._direct_observation(msg)
+        event = ""
+        if direct is not None:
+            reply, event = direct
+        else:
+            toks = generate(self.b, self._chat_ids(msg), self.cfg.reply_tokens, temp=0.7, top_p=0.9, on_token=on_tok,
                         stop=self.b.stops, no_repeat=self.cfg.reply_no_repeat,
                         block=tok.encode(prior, add_special_tokens=False), bad=self._bad(), ban_seqs=self._ban_seqs())
-        reply = self.b.tok.decode(toks).strip()
+            reply = self.b.tok.decode(toks).strip()
         with self.lock:
             self.chat[-1]["text"] = reply
         note = self._entry_stamp() + REAL + f'heard\u27e7 {self.who} said: "{msg[:300]}" I answered: "{reply[:300]}"'
@@ -772,7 +804,7 @@ class Mind:
         # word in the label came from what it was told or from what it said
         split = {"heard_words": self._label(self._gist_text(f'{self.who} said: "{msg[:300]}"')),
                  "said_words": self._label(self._gist_text(f'I answered: "{reply[:300]}"'))}
-        self._enter(note, label=None, kind="talk", extra=split)
+        self._enter(note + event, label=None, kind="talk", extra=split)
 
     def _told(self, text):
         with self.lock:
