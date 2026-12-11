@@ -1,5 +1,7 @@
 # LilBuddy4
 
+EDIT: And we are up to 5: https://github.com/anttiluode/LilBuddy With attempt to give it eyes. Image vector from webcam. 
+
 A frozen Qwen3-1.7B with the LilBuddy3 J-lens pack, notebook, chat and gist brake. After writing each thought Qwen votes on keeping it, telling, asking, recalling a memory, checking the clock, consulting a peer, or reading news. No virtual day. Start Ollama locally if you want peer replies.
 
     pip install -r requirements.txt
